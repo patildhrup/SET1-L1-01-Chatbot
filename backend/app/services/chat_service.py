@@ -1,19 +1,17 @@
-"""Chat business logic: orchestrates LLM, history, and persistence."""
-
-from typing import List, Optional
-from uuid import UUID
-
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
-from langchain_core.runnables import Runnable, RunnableConfig
-from langchain_core.runnables.history import RunnableWithMessageHistory
+import asyncio
+from collections import defaultdict
+from typing import Dict, List, Optional
 
 from app.chains.conversation_chain import build_conversation_chain
-from app.core.config import get_settings
-from app.core.exceptions import ConversationNotFoundError, ValidationError
+from app.core.exceptions import ValidationError
 from app.core.logging import get_logger
 from app.database.supabase import SupabaseRepository
-from app.schemas.chat import MessageOut
-from app.schemas.conversation import ConversationCreate, ConversationOut, ConversationUpdate, ConversationWithMessages
+from app.schemas.chat import (
+    ChatResponse,
+    ConversationDetailResponse,
+    ConversationResponse,
+    MessageResponse,
+)
 from app.services.history_service import (
     TrimmedInMemoryChatHistory,
     db_rows_to_langchain_messages,
@@ -22,141 +20,116 @@ from app.services.history_service import (
 
 logger = get_logger(__name__)
 
+# Per-conversation locks to serialize concurrent turns in the same session safely
+_conversation_locks: Dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+
+def _derive_title_from_message(message: str) -> str:
+    """Create a concise conversation title from the first user message."""
+    single_line = " ".join(message.strip().split())
+    if len(single_line) <= 50:
+        return single_line
+    return single_line[:47].rstrip() + "..."
+
 
 class ChatService:
-    """
-    High-level chat operations:
-    - Conversation lifecycle (create, list, get, update, delete)
-    - Message persistence
-    - LLM invocation with history management
-    """
+    """Coordinates conversation memory, LangChain execution, and Supabase persistence."""
 
-    def __init__(self, repo: Optional[SupabaseRepository] = None) -> None:
-        self._repo = repo or SupabaseRepository()
-        self._settings = get_settings()
-        self._chain: Optional[RunnableWithMessageHistory] = None
+    def __init__(self, repository: Optional[SupabaseRepository] = None) -> None:
+        self._repo = repository or SupabaseRepository()
 
-    @property
-    def chain(self) -> RunnableWithMessageHistory:
-        """Lazily build and cache the conversation chain."""
-        if self._chain is None:
-            self._chain = build_conversation_chain(get_session_history=self._get_session_history)
-        return self._chain
+    async def create_conversation(self, title: Optional[str] = None) -> ConversationResponse:
+        row = await self._repo.create_conversation(title=title or "New Conversation")
+        return ConversationResponse(**row)
 
-    def _get_session_history(self, conversation_id: str) -> TrimmedInMemoryChatHistory:
-        """
-        Factory for RunnableWithMessageHistory.
-        Returns a per-request history populated from the database.
-        This is called automatically by RunnableWithMessageHistory for each invocation.
-        """
-        # Fetch fresh history each time to avoid stale state across concurrent requests
-        rows = self._repo.get_messages_sync(conversation_id)
-        messages = db_rows_to_langchain_messages(rows)
-        trimmed = trim_conversation_history(messages)
-        return TrimmedInMemoryChatHistory(initial_messages=trimmed)
+    async def list_conversations(self) -> List[ConversationResponse]:
+        rows = await self._repo.list_conversations()
+        return [ConversationResponse(**row) for row in rows]
 
-    # --- Conversation CRUD ---
+    async def get_conversation_detail(
+        self, conversation_id: str
+    ) -> ConversationDetailResponse:
+        conv = await self._repo.get_conversation(conversation_id)
+        msgs = await self._repo.get_messages(conversation_id)
+        return ConversationDetailResponse(
+            **conv,
+            messages=[MessageResponse(**m) for m in msgs],
+        )
 
-    async def create_conversation(self, payload: ConversationCreate) -> ConversationOut:
-        """Create a new conversation."""
-        title = payload.title or "New Conversation"
-        row = await self._repo.create_conversation(title=title)
-        logger.info("Conversation created", extra={"extra_fields": {"conversation_id": row["id"]}})
-        return ConversationOut(**row)
+    async def get_conversation_messages(
+        self, conversation_id: str
+    ) -> List[MessageResponse]:
+        rows = await self._repo.get_messages(conversation_id)
+        return [MessageResponse(**row) for row in rows]
 
-    async def list_conversations(self, limit: int = 100) -> List[ConversationOut]:
-        """List conversations ordered by most recent activity."""
-        rows = await self._repo.list_conversations(limit=limit)
-        return [ConversationOut(**row) for row in rows]
+    async def delete_conversation(self, conversation_id: str) -> None:
+        await self._repo.delete_conversation(conversation_id)
+        _conversation_locks.pop(conversation_id, None)
 
-    async def get_conversation(self, conversation_id: UUID) -> ConversationOut:
-        """Get conversation metadata by ID."""
-        row = await self._repo.get_conversation(str(conversation_id))
-        return ConversationOut(**row)
+    async def send_message(
+        self, message: str, conversation_id: Optional[str] = None
+    ) -> ChatResponse:
+        clean_message = (message or "").strip()
+        if not clean_message:
+            raise ValidationError("Message cannot be empty.")
 
-    async def get_conversation_with_messages(self, conversation_id: UUID) -> ConversationWithMessages:
-        """Get conversation with full message history."""
-        conv_row = await self._repo.get_conversation(str(conversation_id))
-        msg_rows = await self._repo.get_messages(str(conversation_id))
-        messages = [MessageOut(**row) for row in msg_rows]
-        return ConversationWithMessages(**conv_row, messages=messages)
-
-    async def update_conversation(self, conversation_id: UUID, payload: ConversationUpdate) -> ConversationOut:
-        """Update conversation title."""
-        row = await self._repo.touch_conversation(str(conversation_id), title=payload.title)
-        return ConversationOut(**row)
-
-    async def delete_conversation(self, conversation_id: UUID) -> None:
-        """Delete a conversation and its messages (cascade)."""
-        await self._repo.delete_conversation(str(conversation_id))
-        logger.info("Conversation deleted", extra={"extra_fields": {"conversation_id": str(conversation_id)}})
-
-    # --- Chat Processing ---
-
-    async def process_message(
-        self,
-        user_message: str,
-        conversation_id: Optional[UUID] = None,
-    ) -> tuple[ConversationOut, MessageOut, MessageOut]:
-        """
-        Process a user message: persist, invoke LLM, persist response, return both messages.
-        Returns (conversation, user_message_row, assistant_message_row).
-        """
-        # 1. Resolve or create conversation
         if conversation_id:
-            conv_row = await self._repo.get_conversation(str(conversation_id))
-            conv = ConversationOut(**conv_row)
+            conversation = await self._repo.get_conversation(conversation_id)
+            cid = conversation["id"]
         else:
-            # Auto-generate title from first user message (first 50 chars)
-            title = user_message[:50].strip()
-            if len(user_message) > 50:
-                title += "..."
-            conv_row = await self._repo.create_conversation(title=title or "New Conversation")
-            conv = ConversationOut(**conv_row)
-
-        # 2. Persist user message
-        user_msg_row = await self._repo.create_message(
-            conversation_id=str(conv.id), role="user", content=user_message
-        )
-        user_msg = MessageOut(**user_msg_row)
-
-        # 3. Invoke LLM chain with history
-        # RunnableWithMessageHistory will automatically:
-        # - Call _get_session_history(conv.id) to get history
-        # - Pass history to the chain via the "history" key
-        # - Pass user_message via the "input" key
-        try:
-            response_text = await self.chain.ainvoke(
-                {"input": user_message},
-                config=RunnableConfig(configurable={"session_id": str(conv.id)}),
+            conversation = await self._repo.create_conversation(
+                title=_derive_title_from_message(clean_message)
             )
-        except Exception as exc:
-            logger.error(
-                "LLM invocation failed",
-                extra={"extra_fields": {"conversation_id": str(conv.id), "error": str(exc)}},
+            cid = conversation["id"]
+
+        lock = _conversation_locks[cid]
+        async with lock:
+            # 1. Load & trim existing conversation history
+            existing_rows = await self._repo.get_messages(cid)
+            lc_messages = db_rows_to_langchain_messages(existing_rows)
+            trimmed_history = trim_conversation_history(lc_messages)
+
+            session_history = TrimmedInMemoryChatHistory(initial_messages=trimmed_history)
+
+            # 2. Build and execute the LCEL conversation chain
+            chain = build_conversation_chain(
+                get_session_history=lambda _sid: session_history
             )
-            # Note: In production, you might want to keep the user message and allow retry
-            # For now, we re-raise to let the API layer handle it
-            raise
+            logger.info(
+                "Executing conversation chain",
+                extra={
+                    "extra_fields": {
+                        "conversation_id": cid,
+                        "history_messages": len(trimmed_history),
+                    }
+                },
+            )
+            assistant_text = await chain.ainvoke(
+                {"input": clean_message},
+                config={"configurable": {"session_id": cid}},
+            )
 
-        # 4. Persist assistant response
-        assistant_msg_row = await self._repo.create_message(
-            conversation_id=str(conv.id), role="assistant", content=response_text
+            # 3. Persist user and assistant messages once after successful generation
+            user_row = await self._repo.create_message(
+                conversation_id=cid,
+                role="user",
+                content=clean_message,
+            )
+            assistant_row = await self._repo.create_message(
+                conversation_id=cid,
+                role="assistant",
+                content=assistant_text,
+            )
+
+            # 4. Update conversation title if it is still the default and update timestamp
+            new_title = None
+            if conversation.get("title") == "New Conversation" and not existing_rows:
+                new_title = _derive_title_from_message(clean_message)
+            updated_conv = await self._repo.touch_conversation(cid, title=new_title)
+
+        return ChatResponse(
+            conversation_id=cid,
+            conversation_title=updated_conv["title"],
+            user_message=MessageResponse(**user_row),
+            assistant_message=MessageResponse(**assistant_row),
         )
-        assistant_msg = MessageOut(**assistant_msg_row)
-
-        # 5. Update conversation updated_at timestamp
-        await self._repo.touch_conversation(str(conv.id))
-
-        logger.info(
-            "Chat turn completed",
-            extra={
-                "extra_fields": {
-                    "conversation_id": str(conv.id),
-                    "user_msg_id": str(user_msg.id),
-                    "assistant_msg_id": str(assistant_msg.id),
-                }
-            },
-        )
-
-        return conv, user_msg, assistant_msg

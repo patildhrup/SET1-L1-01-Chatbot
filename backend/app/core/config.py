@@ -5,6 +5,8 @@ from typing import List
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# `config.py` lives in backend/app/core; the environment file lives in
+# `backend/app/.env` next to the application package.
 APP_DIR = Path(__file__).resolve().parent.parent
 ENV_FILE = APP_DIR / ".env"
 
@@ -34,14 +36,31 @@ class Settings(BaseSettings):
     )
 
     # LLM Configuration (Modular Provider)
-    llm_provider: str = "groq"
+    # Supported providers: "nvidia" (default), "groq"
+    llm_provider: str = "nvidia"
+
+    # NVIDIA NIM
+    nvidia_api_key: str = ""
+    nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
+    nvidia_model: str = "meta/llama-3.3-70b-instruct"
+
+    # Groq (legacy/optional fallback)
     groq_api_key: str = ""
     groq_base_url: str = "https://api.groq.com/openai/v1"
-    llm_model: str = "llama-3.3-70b-versatile"
+
+    # Shared LLM settings
+    llm_model: str = "meta/llama-3.3-70b-instruct"
     llm_temperature: float = 0.4
     llm_max_tokens: int = 2048
     llm_timeout_seconds: float = 30.0
     llm_max_retries: int = 3
+
+    # Guardrails
+    guardrails_enabled: bool = True
+
+    # Rate limiting (SlowAPI)
+    rate_limit_chat: str = "20/minute"
+    rate_limit_conversations: str = "60/minute"
 
     # Conversation Memory Limits
     max_history_messages: int = 24

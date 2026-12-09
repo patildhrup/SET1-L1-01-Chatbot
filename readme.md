@@ -1,148 +1,160 @@
 # Conversational AI Chatbot
 
-A full-stack chatbot that maintains persistent, multi-turn conversations. The React interface calls a FastAPI backend, which uses LangChain and Groq/Llama 3.3 to generate responses and Supabase PostgreSQL to store conversations and messages.
+A production-style, multi-turn chatbot with a React frontend and a FastAPI backend.
+
+- **LLM:** NVIDIA NIM (`langchain-nvidia-ai-endpoints`), Groq kept as an optional fallback
+- **Safety:** NVIDIA NeMo Guardrails (`RunnableRails`) plus deterministic input checks and PII output redaction
+- **Rate limiting:** SlowAPI (per-route, IP based)
+- **Persistence:** Supabase (Postgres via REST) — `conversations` and `messages` tables
+- **Frontend:** React 19 + Vite + Tailwind, Markdown + syntax-highlighted responses
 
 ## Architecture
 
-```text
-React + Vite + Tailwind
-        |
-        | Axios (VITE_API_BASE_URL)
-        v
-FastAPI REST API
-        |
-        +--> LangChain conversation chain --> Groq chat completions
-        |
-        +--> SupabaseRepository --> Supabase PostgREST --> PostgreSQL
+```
+User → React UI → FastAPI /api/chat
+                       │
+                       ├─ rate limit (SlowAPI)
+                       ├─ input safety check (GuardrailsService.check_input)
+                       ├─ load history from Supabase
+                       ├─ prompt | NeMo RunnableRails | NVIDIA NIM | parser
+                       ├─ output sanitization (PII redaction)
+                       └─ persist user + assistant messages → return
 ```
 
-- `frontend/src/api.js`: HTTP client and API calls.
-- `frontend/src/components/ChatView.jsx`: chat UI and conversation selection.
-- `backend/app/main.py`: FastAPI app, CORS, health check, and routers.
-- `backend/app/api/`: chat and conversation HTTP endpoints.
-- `backend/app/services/`: orchestration, history trimming, and LLM integration.
-- `backend/app/chains/conversation_chain.py`: LangChain prompt and message-history chain.
-- `backend/app/database/supabase.py`: Supabase/PostgREST data-access layer.
-- `backend/app/database/schema.sql`: PostgreSQL tables and indexes.
+Every chat turn is persisted, so conversations survive reloads and the model receives the
+prior turns as context on the next request. The current user turn is excluded from the
+history passed to the prompt to avoid duplicating it.
 
-## Data flow
+## Layout
 
-1. The frontend sends `POST /api/chat` with a message and optional conversation ID.
-2. Chat service creates or resolves the conversation.
-3. The user message is stored in Supabase.
-4. Recent persisted messages are converted to LangChain history, bounded by message-count and token limits.
-5. Groq generates the assistant response, with retry handling for timeouts and transient errors.
-6. The assistant message and conversation timestamp are persisted.
+```
+backend/
+  app/
+    .env               # environment config (copied from template; secrets live here)
+    api/            # /api/chat and /api/conversations routers
+    chains/         # prompt + LCEL chain
+    core/           # settings, logging, rate limiter, exceptions
+    database/       # Supabase REST repository + schema.sql
+    guardrails/     # NeMo Guardrails wrapper + input/output checks
+    schemas/        # Pydantic models
+    services/       # chat orchestration, LLM factory, history
+  .env.example
+  requirements.txt
 
-Conversation history is fetched from the database for each request, so there is no separate in-process session store. The API supports conversation create, list, get, rename, delete, and message retrieval.
-
-## Prerequisites
-
-- Python 3.10+
-- Node.js 18+ with npm
-- A Groq API key
-- A Supabase project
+frontend/
+  src/
+    pages/HomePage.jsx  # landing page (/)
+    components/ChatView.jsx  # chat UI (/chat)
+    api.js              # axios client
+```
 
 ## Setup
 
-### 1. Configure Supabase
+### Prerequisites
 
-Run `backend/app/database/schema.sql` in the Supabase SQL Editor. This creates `conversations` and `messages`, plus indexes and cascade deletion.
+- Python 3.10+
+- Node.js 18+ with npm
+- A NVIDIA NIM API key (or a Groq key if using the fallback provider)
+- A Supabase project
 
-In Supabase, collect:
+### 1. Supabase
 
-- Project URL
-- Service-role key, recommended for server-side access
+Run `backend/app/database/schema.sql` in the Supabase SQL editor. It creates the
+`conversations` and `messages` tables and indexes (idempotent).
 
-Keep the service-role key only in the backend environment. Do not expose it to the frontend.
+### 2. Backend
 
-### 2. Configure the backend
-
-From the repository root:
-
-```powershell
+```bash
 cd backend
-copy .env.example .env
 python -m venv venv
-.\venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
+venv\Scripts\activate          # Windows
+pip install -r requirements.txt
+
+copy app\.env app\.env.new   # then fill in missing values in app/.env
+python -m uvicorn app.main:app --reload --port 8000
 ```
 
-Edit `backend/.env` and set at least:
+Required environment variables (see `backend/app/.env`):
 
-```dotenv
-GROQ_API_KEY=your-groq-api-key
-SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
-```
+| Variable | Description |
+| --- | --- |
+| `LLM_PROVIDER` | `nvidia` (default) or `groq` |
+| `NVIDIA_API_KEY` | NVIDIA NIM API key |
+| `NVIDIA_MODEL` | Model id, default `meta/llama-3.3-70b-instruct` |
+| `NVIDIA_BASE_URL` | Default `https://integrate.api.nvidia.com/v1` |
+| `GROQ_API_KEY` | Optional, only for the `groq` provider |
+| `SUPABASE_URL` | Supabase project URL |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server-side key (preferred) |
+| `GUARDRAILS_ENABLED` | `true`/`false` |
+| `RATE_LIMIT_CHAT` | e.g. `20/minute` |
+| `RATE_LIMIT_CONVERSATIONS` | e.g. `60/minute` |
 
-Start the API:
+Settings load from `backend/app/.env`.
 
-```powershell
-python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
-```
+### 3. Frontend
 
-- API: `http://localhost:8000`
-- Health: `http://localhost:8000/health`
-- Swagger: `http://localhost:8000/docs`
-
-### 3. Configure the frontend
-
-In another terminal:
-
-```powershell
+```bash
 cd frontend
 npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`.
-
-By default, the frontend uses `http://localhost:8000`. To override it:
-
-```powershell
-$env:VITE_API_BASE_URL="http://localhost:8000"
-npm run dev
-```
-
-## Key configuration
-
-| Setting | Purpose |
-|---|---|
-| `GROQ_API_KEY` | Groq authentication |
-| `LLM_MODEL` | Groq model, default `llama-3.3-70b-versatile` |
-| `LLM_TEMPERATURE` | Response randomness |
-| `LLM_MAX_TOKENS` | Maximum provider response size |
-| `MAX_HISTORY_MESSAGES` | Most recent persisted messages loaded into context |
-| `MAX_HISTORY_TOKENS` | Estimated token budget for conversation history |
-| `SUPABASE_URL` | Supabase project URL |
-| `SUPABASE_SERVICE_ROLE_KEY` | Backend database key |
-| `CORS_ORIGINS` | Allowed frontend origins |
-| `VITE_API_BASE_URL` | Frontend API URL |
+`frontend/.env` sets `VITE_API_BASE_URL=http://localhost:8000` (no trailing slash).
+The app is served at `/` (home) and `/chat` (chat).
 
 ## API
 
-- `GET /health`
-- `POST /api/chat`
-- `POST /api/conversations`
-- `GET /api/conversations?limit=50`
-- `GET /api/conversations/{id}`
-- `GET /api/conversations/{id}/messages`
-- `PATCH /api/conversations/{id}`
-- `DELETE /api/conversations/{id}`
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/health` | Liveness/version |
+| `POST` | `/api/chat` | Send `{ "message": "...", "conversation_id": "..." }` (id optional) |
+| `GET` | `/api/conversations` | List conversations |
+| `POST` | `/api/conversations` | Create conversation |
+| `GET` | `/api/conversations/{id}` | Conversation metadata |
+| `GET` | `/api/conversations/{id}/messages` | Conversation + messages |
+| `PATCH` | `/api/conversations/{id}` | Rename conversation |
+| `DELETE` | `/api/conversations/{id}` | Delete conversation (cascades messages) |
+
+Interactive docs: `http://localhost:8000/docs`.
 
 ## Development
 
-```powershell
+```bash
+# frontend lint + production build
 cd frontend
 npm run lint
 npm run build
+
+# backend syntax/import check
+cd backend
+python -c "import app.main"
 ```
 
 ## Design decisions
 
-- **Persistent history over in-memory sessions:** conversations survive server restarts and are retrievable from any instance.
-- **Context trimming:** both message count and estimated token usage bound LLM context.
-- **Provider isolation:** a custom LangChain `BaseChatModel` adapts the Groq OpenAI-compatible API.
-- **Safe error mapping:** provider, timeout, database, validation, and not-found failures are translated to structured HTTP responses.
-- **Thin data access:** the repository owns Supabase/PostgREST operations and UUID validation.
+- **Persistent history over in-memory sessions:** conversations survive restarts and stay
+  consistent across workers; history is reloaded from Supabase each turn.
+- **Context trimming:** message-count and estimated-token limits bound the prompt size.
+- **Modular provider:** `LLM_PROVIDER` selects NVIDIA NIM (default) or Groq behind a single
+  `get_chat_model()` factory.
+- **Layered safety:** deterministic input checks and output redaction always run; NeMo
+  Guardrails is an additive layer that can be enabled or disabled.
+- **Safe error mapping:** provider, timeout, database, validation, and not-found failures map
+  to structured HTTP responses.
+
+
+## Safety & limits
+
+- **Input:** regex-based prompt-injection/jailbreak patterns plus a length cap. Blocked
+  turns are persisted with a safe refusal so history stays consistent.
+- **Output:** email/phone/card patterns are redacted before persistence and response.
+- **NeMo Guardrails:** applied by wrapping the chat model inside the prompt chain
+  (`prompt | RunnableRails | parser`). If rails fail to initialize, the app continues with
+  the deterministic checks above.
+- **Rate limits:** chat `20/minute`, conversation endpoints `60/minute` by default.
+
+## Notes
+
+- The backend reads history from Supabase on each turn; there is no separate in-memory
+  session store, so multiple workers/replicas stay consistent.
+- LLM calls retry transient failures (429/5xx/timeouts) with exponential backoff.

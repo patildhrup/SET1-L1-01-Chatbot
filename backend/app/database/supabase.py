@@ -192,7 +192,7 @@ class SupabaseRepository:
             raise DatabaseError("Failed to persist message.")
         return rows[0]
 
-    # --- Sync methods for RunnableWithMessageHistory history factory ---
+    # --- Synchronous methods (used to load history for the prompt chain) ---
 
     def _request_sync(
         self,

@@ -35,7 +35,7 @@ export default function HomePage() {
         <div className="max-w-5xl mx-auto text-center">
           <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-sm font-medium mb-8">
             <Sparkles className="w-4 h-4" />
-            <span>Powered by Groq & LangChain</span>
+            <span>Powered by NVIDIA NIM & NeMo Guardrails</span>
           </div>
 
           <h1 className="text-5xl sm:text-6xl lg:text-7xl font-bold text-gray-900 dark:text-white mb-6 leading-tight">
@@ -48,7 +48,7 @@ export default function HomePage() {
 
           <p className="text-xl sm:text-2xl text-gray-600 dark:text-gray-300 mb-10 max-w-3xl mx-auto leading-relaxed">
             Chat with an intelligent assistant that maintains context across conversations.
-            Powered by Llama 3.3 on Groq with persistent memory via Supabase.
+            Powered by NVIDIA NIM with persistent memory via Supabase.
           </p>
 
           <div className="flex flex-col sm:flex-row items-center justify-center gap-4 mb-20">
@@ -147,7 +147,7 @@ export default function HomePage() {
             {[
               { name: "FastAPI", color: "bg-teal-100 text-teal-700 dark:bg-teal-900/30 dark:text-teal-300" },
               { name: "LangChain", color: "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300" },
-              { name: "Groq", color: "bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-300" },
+              { name: "NVIDIA NIM", color: "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300" },
               { name: "Supabase", color: "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300" },
               { name: "React 19", color: "bg-cyan-100 text-cyan-700 dark:bg-cyan-900/30 dark:text-cyan-300" },
               { name: "Tailwind CSS", color: "bg-sky-100 text-sky-700 dark:bg-sky-900/30 dark:text-sky-300" },
@@ -187,7 +187,7 @@ export default function HomePage() {
       {/* Footer */}
       <footer className="py-8 px-4 sm:px-6 lg:px-8 bg-white dark:bg-gray-950 border-t border-gray-200 dark:border-gray-800">
         <div className="max-w-7xl mx-auto text-center text-gray-500 dark:text-gray-400 text-sm">
-          <p>Built with FastAPI, LangChain, Groq & Supabase</p>
+          <p>Built with FastAPI, NVIDIA NIM & Supabase</p>
         </div>
       </footer>
     </div>

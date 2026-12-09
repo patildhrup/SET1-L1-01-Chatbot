@@ -1,3 +1,4 @@
+from functools import lru_cache
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -8,7 +9,8 @@ from langchain_core.callbacks import (
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
-from pydantic import Field, SecretStr
+from langchain_nvidia_ai_endpoints import ChatNVIDIA
+from pydantic import SecretStr
 from tenacity import (
     AsyncRetrying,
     Retrying,
@@ -240,21 +242,46 @@ class GroqChatModel(BaseChatModel):
         raise LLMServiceError()
 
 
-def get_chat_model(settings: Optional[Settings] = None) -> BaseChatModel:
-    """
-    Factory that returns the configured LangChain chat model.
-    Kept modular so additional LLM providers can be added via settings.llm_provider.
-    """
-    cfg = settings or get_settings()
+def _build_chat_model(cfg: Settings) -> BaseChatModel:
+    """Construct the chat model for the configured provider."""
     provider = cfg.llm_provider.lower().strip()
+
+    if provider == "nvidia":
+        if not cfg.nvidia_api_key:
+            raise LLMAuthError("NVIDIA_API_KEY is not configured.")
+
+        model_name = cfg.nvidia_model or cfg.llm_model
+        try:
+            # ChatNVIDIA uses `max_completion_tokens` (not max_tokens) and does not
+            # expose max_retries/timeout as top-level fields. Retries/timeouts are
+            # handled by the chain invocation layer (see ChatService) and the
+            # underlying HTTP client respectively.
+            return ChatNVIDIA(
+                model=model_name,
+                nvidia_api_key=cfg.nvidia_api_key,
+                base_url=cfg.nvidia_base_url,
+                temperature=cfg.llm_temperature,
+                max_completion_tokens=cfg.llm_max_tokens,
+            )
+        except Exception as exc:
+            logger.error(
+                "Failed to initialize NVIDIA NIM model",
+                extra={"extra_fields": {"error": str(exc)}},
+            )
+            raise LLMServiceError("Failed to initialize NVIDIA NIM model.") from exc
 
     if provider == "groq":
         if not cfg.groq_api_key:
             raise LLMAuthError("GROQ_API_KEY is not configured.")
+        model_name = (
+            cfg.llm_model
+            if cfg.llm_model and "/" not in cfg.llm_model
+            else "llama-3.3-70b-versatile"
+        )
         return GroqChatModel(
             api_key=SecretStr(cfg.groq_api_key),
             base_url=cfg.groq_base_url,
-            model=cfg.llm_model,
+            model=model_name,
             temperature=cfg.llm_temperature,
             max_tokens=cfg.llm_max_tokens,
             timeout=cfg.llm_timeout_seconds,
@@ -262,3 +289,34 @@ def get_chat_model(settings: Optional[Settings] = None) -> BaseChatModel:
         )
 
     raise LLMServiceError(f"Unsupported LLM provider: {cfg.llm_provider}")
+
+
+@lru_cache(maxsize=4)
+def _get_chat_model_cached(signature: str) -> BaseChatModel:
+    """Cached wrapper so the model/client is constructed once per configuration."""
+    return _build_chat_model(get_settings())
+
+
+def _settings_signature(cfg: Settings) -> str:
+    return "|".join(
+        [
+            cfg.llm_provider,
+            cfg.nvidia_model,
+            cfg.llm_model,
+            str(cfg.llm_temperature),
+            str(cfg.llm_max_tokens),
+            "nvidia-key-set" if cfg.nvidia_api_key else "nvidia-key-missing",
+            "groq-key-set" if cfg.groq_api_key else "groq-key-missing",
+        ]
+    )
+
+
+def get_chat_model(settings: Optional[Settings] = None) -> BaseChatModel:
+    """
+    Factory that returns the configured LangChain chat model.
+    Supports NVIDIA NIM (default) and Groq as a fallback provider.
+    The instance is cached per configuration signature to avoid rebuilding
+    clients on every request.
+    """
+    cfg = settings or get_settings()
+    return _get_chat_model_cached(_settings_signature(cfg))

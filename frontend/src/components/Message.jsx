@@ -1,5 +1,6 @@
 /**
- * Message - Individual message bubble with markdown rendering and copy functionality
+ * Message - Individual message bubble with markdown rendering and copy functionality.
+ * Polished design with user/assistant styling, timestamps, and copy actions.
  */
 
 import { useState } from 'react';
@@ -17,7 +18,7 @@ const CodeBlock = ({ node, ...props }) => {
   const codeString = typeof children === 'string' ? children : String(children);
 
   return (
-    <div className="relative group my-2 rounded-lg overflow-hidden bg-gray-900 dark:bg-gray-950">
+    <div className="relative group my-3 rounded-xl overflow-hidden border border-gray-200 dark:border-gray-700 bg-gray-900 dark:bg-gray-950">
       <div className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity z-10">
         <CopyCodeButton code={codeString} />
       </div>
@@ -28,7 +29,7 @@ const CodeBlock = ({ node, ...props }) => {
           padding: '1rem',
           margin: 0,
           overflowX: 'auto',
-          fontSize: '0.875rem',
+          fontSize: '0.85rem',
           lineHeight: '1.6',
         }}
         showLineNumbers={false}
@@ -68,7 +69,9 @@ const elements = {
   code: ({ node, ...props }) => {
     const isInline = !node.className && !props.className;
     if (isInline) {
-      return <code className="px-1.5 py-0.5 bg-gray-100 dark:bg-gray-800 rounded text-sm font-mono text-red-600 dark:text-red-400" {...props} />;
+      return (
+        <code className="px-1.5 py-0.5 bg-gray-100 dark:bg-gray-800 rounded text-sm font-mono text-blue-600 dark:text-blue-400" {...props} />
+      );
     }
     return <CodeBlock {...props} />;
   },
@@ -85,7 +88,7 @@ const elements = {
     </a>
   ),
   blockquote: ({ children, ...props }) => (
-    <blockquote className="border-l-4 border-blue-500 pl-4 italic text-gray-600 dark:text-gray-400 my-2" {...props}>
+    <blockquote className="border-l-4 border-blue-500 pl-4 italic text-gray-600 dark:text-gray-400 my-3" {...props}>
       {children}
     </blockquote>
   ),
@@ -97,7 +100,7 @@ const elements = {
     </div>
   ),
   th: ({ children, ...props }) => (
-    <th className="px-4 py-2 bg-gray-100 dark:bg-gray-800 text-left text-sm font-semibold text-gray-900 dark:text-white" {...props}>
+    <th className="px-4 py-2 bg-gray-50 dark:bg-gray-800 text-left text-sm font-semibold text-gray-900 dark:text-white" {...props}>
       {children}
     </th>
   ),
@@ -137,15 +140,15 @@ export default function Message({ message, onCopy }) {
 
   return (
     <div
-      className={`flex gap-3 max-w-3xl mx-auto w-full ${isAssistant ? 'flex-row' : 'flex-row-reverse'}`}
+      className={`flex gap-3 w-full ${isAssistant ? 'flex-row' : 'flex-row-reverse'}`}
       data-message-id={message.id}
     >
       {/* Avatar */}
       <div
-        className={`flex-shrink-0 w-8 h-8 rounded-full flex items-center justify-center ${
+        className={`flex-shrink-0 w-9 h-9 rounded-2xl flex items-center justify-center ${
           isAssistant
-            ? 'bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400'
-            : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400'
+            ? 'bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 shadow-sm'
+            : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 shadow-sm'
         }`}
         aria-hidden="true"
       >
@@ -170,7 +173,7 @@ export default function Message({ message, onCopy }) {
           {isAssistant && (
             <button
               onClick={handleCopy}
-              className="ml-auto p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors opacity-0 group-hover:opacity-100"
+              className="ml-auto p-1.5 rounded hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors opacity-0 group-hover:opacity-100"
               aria-label={copied ? 'Copied!' : 'Copy message'}
             >
               {copied ? <Check className="w-4 h-4 text-green-400" /> : <Copy className="w-4 h-4 text-gray-400" />}

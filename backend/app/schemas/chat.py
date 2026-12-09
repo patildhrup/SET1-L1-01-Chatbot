@@ -1,43 +1,75 @@
-"""Chat request/response schemas."""
-
 from datetime import datetime
-from typing import Literal, Optional
-from uuid import UUID
-
+from typing import List, Literal, Optional
 from pydantic import BaseModel, Field, field_validator
 
 
 class ChatRequest(BaseModel):
-    """Incoming chat message from the client."""
+    """Incoming chat message payload."""
 
-    message: str = Field(..., min_length=1, max_length=8000, description="User message content")
-    conversation_id: Optional[UUID] = Field(
-        default=None, description="Existing conversation ID; omit to create a new one"
+    message: str = Field(..., min_length=1, max_length=16000, description="User message text")
+    conversation_id: Optional[str] = Field(
+        default=None,
+        description="Existing conversation UUID. If omitted, a new conversation is created.",
     )
 
     @field_validator("message")
     @classmethod
-    def message_not_empty(cls, v: str) -> str:
-        if not v or not v.strip():
+    def validate_non_empty_message(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
             raise ValueError("Message cannot be empty or whitespace only.")
-        return v.strip()
+        return cleaned
 
 
-class MessageOut(BaseModel):
-    """A single message in a conversation (user or assistant)."""
+class MessageResponse(BaseModel):
+    """Serialized chat message."""
 
-    id: UUID
-    conversation_id: UUID
+    id: str
+    conversation_id: str
     role: Literal["user", "assistant", "system"]
     content: str
     created_at: datetime
 
-    model_config = {"from_attributes": True}
+
+class ConversationCreateRequest(BaseModel):
+    """Payload to create a new conversation."""
+
+    title: Optional[str] = Field(default="New Conversation", max_length=120)
+
+
+class ConversationResponse(BaseModel):
+    """Serialized conversation metadata."""
+
+    id: str
+    title: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class ConversationDetailResponse(ConversationResponse):
+    """Conversation metadata with its messages."""
+
+    messages: List[MessageResponse] = Field(default_factory=list)
 
 
 class ChatResponse(BaseModel):
-    """Response returned after processing a chat message."""
+    """Structured response returned by POST /api/chat."""
 
-    conversation_id: UUID
-    user_message: MessageOut
-    assistant_message: MessageOut
+    conversation_id: str
+    conversation_title: str
+    user_message: MessageResponse
+    assistant_message: MessageResponse
+
+
+class DeleteConversationResponse(BaseModel):
+    """Confirmation response for conversation deletion."""
+
+    deleted: bool
+    conversation_id: str
+
+
+class ErrorResponse(BaseModel):
+    """Standardized API error payload."""
+
+    error: str
+    message: str

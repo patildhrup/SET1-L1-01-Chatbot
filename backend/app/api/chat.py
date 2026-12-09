@@ -1,8 +1,11 @@
 """Chat API endpoints."""
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from functools import lru_cache
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from uuid import UUID
 
+from app.core.config import get_settings
 from app.core.exceptions import (
     AppError,
     LLMAuthError,
@@ -12,6 +15,7 @@ from app.core.exceptions import (
     ValidationError,
 )
 from app.core.logging import get_logger
+from app.core.rate_limit import limiter
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.services.chat_service import ChatService
 
@@ -20,8 +24,9 @@ logger = get_logger(__name__)
 router = APIRouter(prefix="/api/chat", tags=["Chat"])
 
 
+@lru_cache(maxsize=1)
 def get_chat_service() -> ChatService:
-    """Dependency injection for ChatService."""
+    """Dependency injection for ChatService (cached singleton to reuse the chain)."""
     return ChatService()
 
 
@@ -33,13 +38,15 @@ def get_chat_service() -> ChatService:
     responses={
         400: {"description": "Invalid request"},
         422: {"description": "Validation error"},
-        429: {"description": "Rate limited by LLM provider"},
+        429: {"description": "Rate limited"},
         502: {"description": "LLM provider error"},
         504: {"description": "LLM timeout"},
     },
 )
+@limiter.limit(get_settings().rate_limit_chat)
 async def send_message(
-    request: ChatRequest,
+    request: Request,
+    payload: ChatRequest,
     service: ChatService = Depends(get_chat_service),
 ) -> ChatResponse:
     """
@@ -51,8 +58,8 @@ async def send_message(
     """
     try:
         conversation, user_msg, assistant_msg = await service.process_message(
-            user_message=request.message,
-            conversation_id=request.conversation_id,
+            user_message=payload.message,
+            conversation_id=payload.conversation_id,
         )
         return ChatResponse(
             conversation_id=conversation.id,

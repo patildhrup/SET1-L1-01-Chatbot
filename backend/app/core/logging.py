@@ -26,6 +26,16 @@ class StructuredFormatter(logging.Formatter):
         return json.dumps(log_payload, default=str)
 
 
+class _DropNoisyMessages(logging.Filter):
+    """Drops high-frequency, low-value lines emitted by third-party libraries."""
+
+    _BLOCKED_PREFIXES = ("No output parser found",)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        return not any(message.startswith(prefix) for prefix in self._BLOCKED_PREFIXES)
+
+
 def setup_logging(level: str = "INFO") -> None:
     """Configure root logger with structured JSON formatting."""
     root_logger = logging.getLogger()
@@ -33,13 +43,19 @@ def setup_logging(level: str = "INFO") -> None:
 
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(StructuredFormatter())
+    handler.addFilter(_DropNoisyMessages())
 
     root_logger.handlers.clear()
     root_logger.addHandler(handler)
 
     # Reduce noisy third-party loggers
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpx2").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
+    logging.getLogger("httpcore2").setLevel(logging.WARNING)
+    logging.getLogger("nemoguardrails").setLevel(logging.WARNING)
+    logging.getLogger("langchain_nvidia_ai_endpoints").setLevel(logging.WARNING)
+    logging.getLogger("urllib3").setLevel(logging.WARNING)
 
 
 def get_logger(name: str) -> logging.Logger:

@@ -1,5 +1,7 @@
 /**
- * ChatView - Main chat interface combining sidebar, message list, and input
+ * ChatView - Main chat interface combining sidebar, message list, and input.
+ * Modern, user-friendly design with welcome state, suggested prompts,
+ * polished message bubbles, and a responsive layout.
  */
 
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -8,9 +10,10 @@ import ConversationSidebar from './ConversationSidebar';
 import Message from './Message';
 import MessageInput from './MessageInput';
 import TypingIndicator from './TypingIndicator';
+import WelcomeScreen from './WelcomeScreen';
 import ErrorToast from './ErrorToast';
 import MobileSidebarToggle from './MobileSidebarToggle';
-import { ChevronLeft } from 'lucide-react';
+import { ChevronLeft, Wifi, WifiOff } from 'lucide-react';
 
 export default function ChatView() {
   const [conversations, setConversations] = useState([]);
@@ -20,6 +23,7 @@ export default function ChatView() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [error, setError] = useState(null);
   const [initialLoad, setInitialLoad] = useState(true);
+  const [isOnline, setIsOnline] = useState(true);
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
 
@@ -42,14 +46,12 @@ export default function ChatView() {
     try {
       const data = await conversationApi.list();
       setConversations(data);
-      // Auto-select first conversation if none selected
       if (data.length > 0 && !activeConversationId) {
         await selectConversation(data[0].id);
-      } else if (data.length === 0) {
-        setInitialLoad(false);
       }
     } catch (err) {
       showError('Failed to load conversations');
+    } finally {
       setInitialLoad(false);
     }
   };
@@ -59,7 +61,7 @@ export default function ChatView() {
 
     setIsLoading(true);
     setActiveConversationId(conversationId);
-    setIsSidebarOpen(false); // Close sidebar on mobile
+    setIsSidebarOpen(false);
 
     try {
       const data = await conversationApi.getWithMessages(conversationId);
@@ -86,7 +88,7 @@ export default function ChatView() {
   };
 
   const handleDeleteConversation = async (conversationId) => {
-    if (!confirm('Delete this conversation? This cannot be undone.')) return;
+    if (!window.confirm('Delete this conversation? This cannot be undone.')) return;
 
     try {
       await conversationApi.delete(conversationId);
@@ -111,7 +113,7 @@ export default function ChatView() {
       setConversations((prev) => prev.map((c) => (c.id === conversationId ? updated : c)));
     } catch (err) {
       showError('Failed to rename conversation');
-      throw err; // Re-throw to prevent UI from closing edit mode
+      throw err;
     }
   };
 
@@ -121,7 +123,6 @@ export default function ChatView() {
     setIsLoading(true);
     setError(null);
 
-    // Optimistically add user message
     const tempUserMsg = {
       id: `temp-${Date.now()}`,
       conversation_id: activeConversationId,
@@ -134,39 +135,58 @@ export default function ChatView() {
     try {
       const response = await chatApi.sendMessage(text, activeConversationId);
 
-      // Update conversation list with new/updated conversation
       setConversations((prev) => {
         const exists = prev.some((c) => c.id === response.conversation_id);
         if (exists) {
           return prev.map((c) =>
             c.id === response.conversation_id
-              ? { ...c, title: response.assistant_message.content.slice(0, 50) + '...', updated_at: response.assistant_message.created_at }
+              ? {
+                  ...c,
+                  title: response.assistant_message.content.slice(0, 50) + '...',
+                  updated_at: response.assistant_message.created_at,
+                }
               : c
           );
         }
         return [
-          { id: response.conversation_id, title: response.assistant_message.content.slice(0, 50) + '...', created_at: response.user_message.created_at, updated_at: response.assistant_message.created_at },
+          {
+            id: response.conversation_id,
+            title: response.assistant_message.content.slice(0, 50) + '...',
+            created_at: response.user_message.created_at,
+            updated_at: response.assistant_message.created_at,
+          },
           ...prev,
         ];
       });
 
-      // Replace temp message with real ones from server
       setMessages((prev) =>
         prev
           .filter((m) => m.id !== tempUserMsg.id)
           .concat([response.user_message, response.assistant_message])
       );
 
-      // Update active conversation ID if it was a new conversation
       if (!activeConversationId) {
         setActiveConversationId(response.conversation_id);
       }
     } catch (err) {
-      // Remove temp message on error
       setMessages((prev) => prev.filter((m) => m.id !== tempUserMsg.id));
       showError(err.message || 'Failed to send message');
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleSelectPrompt = (prompt) => {
+    // Select first conversation or create a new one, then send the prompt
+    if (conversations.length > 0 && activeConversationId) {
+      handleSendMessage(prompt);
+    } else if (conversations.length > 0) {
+      selectConversation(conversations[0].id);
+      // After a short delay so the conversation loads, send the message
+      setTimeout(() => handleSendMessage(prompt), 300);
+    } else {
+      handleNewConversation();
+      setTimeout(() => handleSendMessage(prompt), 500);
     }
   };
 
@@ -178,26 +198,43 @@ export default function ChatView() {
     setError(null);
   };
 
-  // Render empty state when no conversation selected
-  if (!activeConversationId && conversations.length === 0 && !initialLoad) {
+  const activeConversation = conversations.find((c) => c.id === activeConversationId);
+
+  // Render welcome screen when no conversation is active
+  if (!activeConversationId) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center text-center px-4">
-        <div className="w-20 h-20 rounded-full bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center mb-6">
-          <svg className="w-10 h-10 text-blue-600 dark:text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
-          </svg>
+      <div className="flex h-screen bg-gray-50 dark:bg-gray-950 overflow-hidden">
+        {/* Sidebar */}
+        <ConversationSidebar
+          conversations={conversations}
+          activeConversationId={null}
+          onSelect={selectConversation}
+          onNew={handleNewConversation}
+          onDelete={handleDeleteConversation}
+          onRename={handleRenameConversation}
+          className="w-72 flex-shrink-0 border-r border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900"
+        />
+
+        {/* Main area */}
+        <div className="flex-1 flex flex-col min-w-0">
+          <header className="px-6 py-4 border-b border-gray-200 dark:border-gray-700 bg-white/50 dark:bg-gray-950/50 backdrop-blur">
+            <div className="flex items-center gap-3">
+              <MobileSidebarToggle isOpen={isSidebarOpen} onToggle={() => setIsSidebarOpen(!isSidebarOpen)} />
+              <h1 className="text-lg font-semibold text-gray-900 dark:text-white">New Conversation</h1>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium">
+                <span className={`w-1.5 h-1.5 rounded-full ${isOnline ? 'bg-green-500' : 'bg-red-500'}`} />
+                {isOnline ? 'Online' : 'Offline'}
+              </span>
+            </div>
+          </header>
+
+          <WelcomeScreen
+            onNewConversation={handleNewConversation}
+            onSelectPrompt={handleSelectPrompt}
+          />
         </div>
-        <h1 className="text-2xl font-bold text-gray-900 dark:text-white mb-2">Welcome to AI Chat</h1>
-        <p className="text-gray-500 dark:text-gray-400 mb-6 max-w-md">
-          Start a new conversation to chat with the AI assistant. Your conversation history will be saved automatically.
-        </p>
-        <button
-          onClick={handleNewConversation}
-          disabled={isLoading}
-          className="px-6 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 transition-colors"
-        >
-          New Conversation
-        </button>
       </div>
     );
   }
@@ -207,7 +244,7 @@ export default function ChatView() {
       {/* Mobile Sidebar Overlay */}
       {isSidebarOpen && (
         <div
-          className="fixed inset-0 bg-black/50 z-40 lg:hidden"
+          className="fixed inset-0 bg-black/40 z-40 lg:hidden backdrop-blur-sm"
           onClick={() => setIsSidebarOpen(false)}
           aria-hidden="true"
         />
@@ -221,34 +258,44 @@ export default function ChatView() {
         onNew={handleNewConversation}
         onDelete={handleDeleteConversation}
         onRename={handleRenameConversation}
-        className={`fixed lg:relative z-50 h-full transition-transform duration-300 ${
+        className={`w-72 flex-shrink-0 z-50 transition-transform duration-300 ${
           isSidebarOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
+        } lg:relative lg:translate-x-0 border-r border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900`}
       />
 
       {/* Main Chat Area */}
       <div className="flex-1 flex flex-col min-w-0 lg:min-w-0">
         {/* Top Bar */}
-        <header className="flex items-center justify-between px-4 py-3 border-b border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900">
+        <header className="flex items-center justify-between px-6 py-3 border-b border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shrink-0">
           <div className="flex items-center gap-3">
             <MobileSidebarToggle isOpen={isSidebarOpen} onToggle={() => setIsSidebarOpen(!isSidebarOpen)} />
-            <h1 className="text-lg font-semibold text-gray-900 dark:text-white">
-              {conversations.find((c) => c.id === activeConversationId)?.title || 'New Conversation'}
-            </h1>
+            <div className="flex flex-col min-w-0">
+              <h1 className="text-lg font-semibold text-gray-900 dark:text-white truncate">
+                {activeConversation?.title || 'New Conversation'}
+              </h1>
+              <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
+                {messages.length} message{messages.length !== 1 ? 's' : ''}
+              </p>
+            </div>
           </div>
           <div className="flex items-center gap-2">
-            {/* Connection status indicator */}
-            <span className="w-2 h-2 rounded-full bg-green-500" aria-label="Connected" />
+            <span className="flex items-center gap-1 px-2 py-1 rounded-full border text-xs font-medium">
+              <span className={`w-1.5 h-1.5 rounded-full ${isOnline ? 'bg-green-500' : 'bg-red-500'}`} />
+              {isOnline ? 'Connected' : 'Disconnected'}
+            </span>
           </div>
         </header>
 
         {/* Messages Area */}
-        <main className="flex-1 overflow-y-auto p-4 space-y-6" role="log" aria-live="polite" aria-label="Chat messages">
+        <main className="flex-1 overflow-y-auto p-6 space-y-8 pb-20 role-log" role="log" aria-live="polite" aria-label="Chat messages">
           {isLoading && messages.length === 0 ? (
-            <div className="flex items-center justify-center h-full">
-              <div className="text-center text-gray-500 dark:text-gray-400">
-                <p className="text-lg">Loading conversation...</p>
+            <div className="flex flex-col items-center justify-center h-full text-center">
+              <div className="w-12 h-12 rounded-full bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center mb-3">
+                <svg className="w-6 h-6 text-blue-600 dark:text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+                </svg>
               </div>
+              <p className="text-gray-500 dark:text-gray-400">Loading conversation…</p>
             </div>
           ) : (
             <>

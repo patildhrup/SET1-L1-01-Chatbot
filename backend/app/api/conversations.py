@@ -1,8 +1,11 @@
 """Conversation management API endpoints."""
 
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from functools import lru_cache
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status, Query
 from uuid import UUID
 
+from app.core.config import get_settings
 from app.core.exceptions import (
     AppError,
     ConversationNotFoundError,
@@ -10,6 +13,7 @@ from app.core.exceptions import (
     ValidationError,
 )
 from app.core.logging import get_logger
+from app.core.rate_limit import limiter
 from app.schemas.conversation import ConversationCreate, ConversationOut, ConversationUpdate, ConversationWithMessages
 from app.services.chat_service import ChatService
 
@@ -18,8 +22,9 @@ logger = get_logger(__name__)
 router = APIRouter(prefix="/api/conversations", tags=["Conversations"])
 
 
+@lru_cache(maxsize=1)
 def get_chat_service() -> ChatService:
-    """Dependency injection for ChatService."""
+    """Dependency injection for ChatService (cached singleton to reuse the chain)."""
     return ChatService()
 
 
@@ -30,7 +35,9 @@ def get_chat_service() -> ChatService:
     summary="Create a new conversation",
     responses={422: {"description": "Validation error"}, 503: {"description": "Database unavailable"}},
 )
+@limiter.limit(get_settings().rate_limit_conversations)
 async def create_conversation(
+    request: Request,
     payload: ConversationCreate,
     service: ChatService = Depends(get_chat_service),
 ) -> ConversationOut:
@@ -58,7 +65,9 @@ async def create_conversation(
     summary="List all conversations",
     responses={503: {"description": "Database unavailable"}},
 )
+@limiter.limit(get_settings().rate_limit_conversations)
 async def list_conversations(
+    request: Request,
     limit: int = Query(default=50, ge=1, le=200, description="Maximum number of conversations to return"),
     service: ChatService = Depends(get_chat_service),
 ) -> list[ConversationOut]:
@@ -84,7 +93,9 @@ async def list_conversations(
     summary="Get conversation metadata",
     responses={404: {"description": "Conversation not found"}, 503: {"description": "Database unavailable"}},
 )
+@limiter.limit(get_settings().rate_limit_conversations)
 async def get_conversation(
+    request: Request,
     conversation_id: UUID,
     service: ChatService = Depends(get_chat_service),
 ) -> ConversationOut:
@@ -112,7 +123,9 @@ async def get_conversation(
     summary="Get conversation with full message history",
     responses={404: {"description": "Conversation not found"}, 503: {"description": "Database unavailable"}},
 )
+@limiter.limit(get_settings().rate_limit_conversations)
 async def get_conversation_messages(
+    request: Request,
     conversation_id: UUID,
     service: ChatService = Depends(get_chat_service),
 ) -> ConversationWithMessages:
@@ -144,7 +157,9 @@ async def get_conversation_messages(
         503: {"description": "Database unavailable"},
     },
 )
+@limiter.limit(get_settings().rate_limit_conversations)
 async def update_conversation(
+    request: Request,
     conversation_id: UUID,
     payload: ConversationUpdate,
     service: ChatService = Depends(get_chat_service),
@@ -174,7 +189,9 @@ async def update_conversation(
     summary="Delete a conversation",
     responses={404: {"description": "Conversation not found"}, 503: {"description": "Database unavailable"}},
 )
+@limiter.limit(get_settings().rate_limit_conversations)
 async def delete_conversation(
+    request: Request,
     conversation_id: UUID,
     service: ChatService = Depends(get_chat_service),
 ) -> None:
